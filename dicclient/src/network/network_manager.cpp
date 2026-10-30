@@ -64,6 +64,10 @@ void NetworkManager::disconnectFromServer()
      m_autoReconnect = false;
      m_reconnectionManager->stopReconnect();
      m_heartbeatTimer->stop();
+    // 主动断开时一并停掉存活看门狗：此前只停心跳，看门狗靠随后触发的
+    // connectionLost() 补停，若 disconnected() 未如期到达会每秒空转。
+    m_livenessTimer->stop();
+    m_pendingPing = false;
     m_connectionManager->disconnectFromServer();
     //清空消息队列
      m_messageQueueManager->clear();
@@ -243,9 +247,16 @@ void NetworkManager::sendHeartbeat()
     memset(&heartbeat, 0, sizeof(heartbeat));
     heartbeat.type = CoreMessage::MsgType::HEARTBEAT;
     strncpy(heartbeat.text, "PING", sizeof(heartbeat.text) - 1);
-    // 记录已发出心跳，等待服务端 ALIVE 回包；存活看门狗据此判定往返是否超时
-    m_pendingPing = true;
-    m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+    // 只锚定"第一发尚未被确认的 PING"，不要每发一次就重置锚点。
+    // 原因：心跳间隔(5000)是看门狗间隔(1000)的整数倍，两者在同一时刻到期，
+    // 若每次心跳都无条件改写 m_pingSentMs，看门狗算出来的 now-m_pingSentMs
+    // 永远≈0，主判定 now-m_pingSentMs>5000 几乎等不到，静默断线只能退化到
+    // 15s 兜底判据。保留首发锚点后，检出稳定落在 5~11s。
+    if(!m_pendingPing)
+    {
+        m_pendingPing = true;
+        m_pingSentMs = QDateTime::currentMSecsSinceEpoch();
+    }
     // 心跳为实时保活包，直接发送不入队，避免断线重连后补发过期心跳
     sendRawMessage(heartbeat);
     emit heartbeatSent();
