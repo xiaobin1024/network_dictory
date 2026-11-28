@@ -83,6 +83,10 @@ s = socket.create_connection((HOST, PORT), timeout=5)
 s.sendall(make_msg(R, user, pwd))
 t, n, txt = parse(recv_exact(s, MSGSIZE))
 check("register user", t == R and txt.startswith("SUCCESS:"), "type=%d text=%r" % (t, txt))
+# 注册后需手动登录（与客户端流程一致：注册 -> 登录 -> 业务操作），登录态下才能操作生词本
+s.sendall(make_msg(L, user, pwd))
+t, n, txt = parse(recv_exact(s, MSGSIZE))
+check("login after register", t == L and txt.startswith("SUCCESS:"), "type=%d text=%r" % (t, txt))
 
 # ---------- 1. 加入生词本 ----------
 payload = SEP.join(["hello", "n. 你好", "/həˈləʊ/", "Hello there!", "你好啊", "0"])
@@ -142,7 +146,7 @@ for _ in range(20):
         break
     if txt == "**EMPTY**":
         got_empty = True
-        break
+        continue
     if txt == "**OVER**":
         break
 check("vocabulary list empty after remove", got_empty, "")

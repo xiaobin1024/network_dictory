@@ -1258,7 +1258,6 @@ void Server::responseVocabularyList(int cfd, Msg &msg)
         safeStrcpy(emptyMsg.name, NAME_BUF_SIZE, msg.name);
         safeStrcpy(emptyMsg.text, TEXT_BUF_SIZE, "**EMPTY**");
         sendMsg(cfd, emptyMsg, 0);
-        return;
     }
 
     // 逐条发送生词本记录，处理部分写

@@ -111,7 +111,7 @@ def read_list(conn, mtype):
             break
         if txt == "**EMPTY**":
             empty = True
-            break
+            continue
         records.append(txt)
     return records, over, empty
 
