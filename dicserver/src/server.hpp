@@ -84,6 +84,13 @@ private:
     // 取连接协议版本，未知时按 v1 兜底（旧客户端行为不变）
     int protocolVersion(int cfd) const;
     void eraseProtocolVersion(int cfd);
+    // 连接级身份绑定：登录成功绑定 uid，连接结束/退出时清除。
+    void bindUser(int cfd, long long uid);
+    void eraseUser(int cfd);
+    // 取连接绑定的用户标识；未登录返回 false。
+    bool currentUserId(int cfd, long long &uid) const;
+    // 取绑定身份对应的用户名（uid -> name 反查）；未登录或查不到返回 false。
+    bool resolveIdentity(int cfd, std::string &identityName);
     // 统一发送出口：按连接版本序列化，循环 send 直到发完（处理 EAGAIN 重试）
     bool sendMsg(int cfd, const Msg &msg, int flags);
 
@@ -91,6 +98,11 @@ private:
     // 读写都很少，用一把互斥锁保护足够，不必引入无锁结构。
     mutable std::mutex version_mutex_;
     std::unordered_map<int, int> conn_version_;
+
+    // cfd -> 登录成功后绑定的用户标识（SQLite rowid）。
+    // 业务请求只认连接上绑定的身份，不再信任报文中携带的 name，防止水平越权。
+    mutable std::mutex user_mutex_;
+    std::unordered_map<int, long long> conn_user_id_;
 };
 
 #endif

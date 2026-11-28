@@ -724,6 +724,38 @@ cleanup:
     ConnectionPool::getInstance().releaseConnection(conn);
     return result;
 }
+// 按 rowid 反查用户名：协议层用连接绑定的 uid 取真实身份，避免信任报文中的 name。
+bool DatabaseManager::getNameById(long long uid, std::string &name)
+{
+    lock_guard<mutex> lock(usr_mutex_);
+    auto conn = getUsrConnection();
+    if (!conn)
+    {
+        return false;
+    }
+    sqlite3_stmt *stmt = nullptr;
+    const char *sql = "select name from usr where rowid=?;";
+    if (sqlite3_prepare_v2(conn.get(), sql, -1, &stmt, nullptr) != SQLITE_OK)
+    {
+        cerr << "getNameById SQL 准备失败: " << sqlite3_errmsg(conn.get()) << endl;
+        return false;
+    }
+    sqlite3_bind_int64(stmt, 1, uid);
+    bool ok = false;
+    if (sqlite3_step(stmt) == SQLITE_ROW)
+    {
+        const unsigned char *nm = sqlite3_column_text(stmt, 0);
+        if (nm)
+        {
+            name = reinterpret_cast<const char *>(nm);
+            ok = true;
+        }
+    }
+    sqlite3_finalize(stmt);
+    ConnectionPool::getInstance().releaseConnection(conn);
+    return ok;
+}
+
 // 查询单词
 // entry 输出完整词条（释义/音标/例句/翻译）；collectFlag/vocabFlag 输出
 // 该单词对当前用户的收藏/生词本状态。

@@ -148,6 +148,41 @@ void Server::eraseProtocolVersion(int cfd)
     conn_version_.erase(cfd);
 }
 
+void Server::bindUser(int cfd, long long uid)
+{
+    std::lock_guard<std::mutex> lock(user_mutex_);
+    conn_user_id_[cfd] = uid;
+}
+
+void Server::eraseUser(int cfd)
+{
+    std::lock_guard<std::mutex> lock(user_mutex_);
+    conn_user_id_.erase(cfd);
+}
+
+bool Server::currentUserId(int cfd, long long &uid) const
+{
+    std::lock_guard<std::mutex> lock(user_mutex_);
+    auto it = conn_user_id_.find(cfd);
+    if (it == conn_user_id_.end())
+    {
+        return false;
+    }
+    uid = it->second;
+    return true;
+}
+
+bool Server::resolveIdentity(int cfd, std::string &identityName)
+{
+    long long uid = 0;
+    if (!currentUserId(cfd, uid))
+    {
+        return false;
+    }
+    return db_manager_.getNameById(uid, identityName);
+}
+
+
 // 统一发送出口。
 // 约定：传入的 Msg 是主机字节序，序列化（含字节序转换）全部在这里做，
 // 调用方不再各自 networkByteOrder()——那正是之前 v1/v2 混用会转两次的隐患。
@@ -457,6 +492,8 @@ void Server::handleClient(int cfd, sockaddr_in client_addr)
 
     // 版本表按连接存活，连接结束必须清理，否则 fd 复用后会读到旧版本
     eraseProtocolVersion(cfd);
+    // 身份映射随连接一并清理，避免 fd 复用后串到上一个用户
+    eraseUser(cfd);
 
     // 连接关闭兜底：已登录用户置为离线，避免残留在线状态
     if (!username.empty())
@@ -632,6 +669,8 @@ void Server::responseLogin(int cfd, Msg &msg)
             // 精度限定符为各字段设定上限，保证拼接结果必然小于 TEXT_BUF_SIZE（同上）
             snprintf(response.text, TEXT_BUF_SIZE, "SUCCESS:%.31s:%.1000s:%lld:%d",
                      msg.name, msg.text, userId, role);
+            // 登录成功：把用户标识绑定到本连接，后续业务请求只认这个身份
+            bindUser(cfd, userId);
         }
         break;
     case 1: // 用户不存在
@@ -656,6 +695,17 @@ void Server::responseLogin(int cfd, Msg &msg)
 // 响应客户端查询请求函数
 void Server::responseQuery(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = S;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, msg.name << " :Entering Query ");
     // 执行查询操作
     LOG(LogLevel::INFO, "Query word : " << msg.text);
@@ -678,7 +728,7 @@ void Server::responseQuery(int cfd, Msg &msg)
                                << " rate=" << std::fixed << std::setprecision(2)
                                << cache.hitRate() * 100.0 << "%");
     }
-    bool found = db_manager_.querryWord(msg.name, msg.text, entry, &collectFlag, &vocabFlag);
+    bool found = db_manager_.querryWord(identity, msg.text, entry, &collectFlag, &vocabFlag);
     if (found)
     {
         // 响应格式与客户端 WordSearch::processSearchResponse 约定：
@@ -714,17 +764,28 @@ void Server::responseQuery(int cfd, Msg &msg)
     if (found)
     {
         const string time_str = getCurrentTime();
-        db_manager_.recordHistory(msg.name, msg.text, entry.mean, time_str);
+        db_manager_.recordHistory(identity, msg.text, entry.mean, time_str);
     }
 }
 // 响应客户端历史记录请求函数
 void Server::responseHistory(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = H;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, msg.name << " :Entering History");
 
     // 获取历史记录列表
     std::vector<std::string> historyRecords;
-    if (!db_manager_.getHistory(msg.name, historyRecords))
+    if (!db_manager_.getHistory(identity, historyRecords))
     {
         // 发送错误标志
         Msg errorMsg;
@@ -802,8 +863,20 @@ void Server::responseQuit(int cfd, Msg &msg)
     response.type = Q; // 退出响应类型
     safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
 
+    // 退出身份以连接绑定为准；未绑定时兜底用报文名（兼容未登录退出）
+    std::string identity = msg.name;
+    long long quitUid = 0;
+    if (currentUserId(cfd, quitUid))
+    {
+        std::string boundName;
+        if (db_manager_.getNameById(quitUid, boundName))
+        {
+            identity = boundName;
+        }
+    }
+
     // 执行退出操作
-    const char *result = db_manager_.logoutUser(msg.name);
+    const char *result = db_manager_.logoutUser(identity);
     LOG(LogLevel::DEBUG, "退出登录结果: " << result);
     if (strcmp(result, "user not online") == 0)
     {
@@ -814,8 +887,9 @@ void Server::responseQuit(int cfd, Msg &msg)
     if (strcmp(result, "user offline success") == 0)
     {
         // 协议格式与客户端 UserSession::processLogoutResponse 约定：SUCCESS 前缀
-        snprintf(response.text, sizeof(response.text), "SUCCESS:%s", msg.name);
-        LOG(LogLevel::INFO, "用户退出成功: " << msg.name);
+        snprintf(response.text, sizeof(response.text), "SUCCESS:%s", identity.c_str());
+        eraseUser(cfd);
+        LOG(LogLevel::INFO, "用户退出成功: " << identity);
     }
     else if (strcmp(result, "user offline fail") == 0)
     {
@@ -838,6 +912,17 @@ void Server::responseQuit(int cfd, Msg &msg)
 // 响应客户端收藏请求函数
 void Server::responseCollect(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = C;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, " 收藏单词: " << msg.name << " " << msg.text);
     Msg response;
     memset(&response, 0, sizeof(response));
@@ -864,12 +949,12 @@ void Server::responseCollect(int cfd, Msg &msg)
     const std::string &translation = fields[4];
 
     // 收藏采用 toggle 语义：已收藏则取消，未收藏则插入
-    const char *result = db_manager_.collectWord(msg.name, word, meaning, phonetic, example, translation);
+    const char *result = db_manager_.collectWord(identity, word, meaning, phonetic, example, translation);
     LOG(LogLevel::DEBUG, "收藏操作结果: " << result);
     if (strcmp(result, "already collected") == 0)
     {
         // 已经收藏,进行取消收藏
-        result = db_manager_.cancelCollectWord(msg.name, word);
+        result = db_manager_.cancelCollectWord(identity, word);
         if (strcmp(result, "delete success") == 0)
         {
             LOG(LogLevel::INFO, "取消收藏成功");
@@ -902,11 +987,22 @@ void Server::responseCollect(int cfd, Msg &msg)
 
 void Server::responseCollectRecord(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = D;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, msg.name << " :Entering CollectRecord");
 
     // 获取历史记录列表
     std::vector<std::string> collectRecords;
-    if (!db_manager_.getCollectWords(msg.name, collectRecords))
+    if (!db_manager_.getCollectWords(identity, collectRecords))
     {
         // 发送错误标志
         Msg errorMsg;
@@ -979,13 +1075,23 @@ void Server::responseUnregister(int cfd, Msg &msg)
     // 协议格式与客户端 UserSession::processUnregisterResponse 约定：
     //   成功：SUCCESS:<用户名>:<用户ID>
     //   失败：ERROR:<失败原因>
+    // 注销必须是本连接登录态：身份取绑定 uid，不再信任报文 name
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "ERROR:未登录");
+        sendMsg(cfd, response, 0);
+        return;
+    }
+
     long long userId = 0;
-    const char *result = db_manager_.unregisterUser(std::string(msg.name), std::string(msg.text), &userId);
+    const char *result = db_manager_.unregisterUser(identity, std::string(msg.text), &userId);
 
     if (strcmp(result, "unregister success") == 0)
     {
-        snprintf(response.text, TEXT_BUF_SIZE, "SUCCESS:%s:%lld", msg.name, userId);
-        LOG(LogLevel::INFO, "用户注销成功: " << msg.name << ", userId=" << userId);
+        snprintf(response.text, TEXT_BUF_SIZE, "SUCCESS:%s:%lld", identity.c_str(), userId);
+        eraseUser(cfd);
+        LOG(LogLevel::INFO, "用户注销成功: " << identity << ", userId=" << userId);
     }
     else if (strcmp(result, "user not found") == 0)
     {
@@ -1022,6 +1128,17 @@ void Server::responseUnregister(int cfd, Msg &msg)
 */
 void Server::responseVocabulary(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = V;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, " 生词本操作: " << msg.name << " " << msg.text);
 
     Msg response;
@@ -1065,7 +1182,7 @@ void Server::responseVocabulary(int cfd, Msg &msg)
     // 状态字段为 "1" 表示当前在生词本中，需要移出；"0" 表示需要加入
     bool isAdd = (fields[5] != "1");
 
-    const char *result = db_manager_.updateVocabulary(std::string(msg.name), word,
+    const char *result = db_manager_.updateVocabulary(identity, word,
                                                       meaning, phonetic, example, translation,
                                                       isAdd);
 
@@ -1106,10 +1223,21 @@ void Server::responseVocabulary(int cfd, Msg &msg)
 // 响应客户端生词本列表请求：逐条下发记录，以 **OVER** 标志收尾
 void Server::responseVocabularyList(int cfd, Msg &msg)
 {
+    std::string identity;
+    if (!resolveIdentity(cfd, identity))
+    {
+        Msg response;
+        memset(&response, 0, sizeof(response));
+        response.type = W;
+        safeStrcpy(response.name, NAME_BUF_SIZE, msg.name);
+        safeStrcpy(response.text, TEXT_BUF_SIZE, "**ERROR**");
+        sendMsg(cfd, response, 0);
+        return;
+    }
     LOG(LogLevel::INFO, msg.name << " :Entering VocabularyList");
 
     vector<string> vocabularyRecords;
-    if (!db_manager_.getVocabularyWords(std::string(msg.name), vocabularyRecords))
+    if (!db_manager_.getVocabularyWords(identity, vocabularyRecords))
     {
         // 查询失败，发送错误标志
         Msg errorMsg;

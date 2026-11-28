@@ -48,6 +48,9 @@ public:
     int  loginUser(const std::string &name, const std::string &password, bool &is_online,
                    long long *outUserId = nullptr, int *outRole = nullptr);
     const char* logoutUser(const std::string &name);
+    // 按用户稳定标识（SQLite rowid）反查用户名；找不到返回 false。
+    // 供协议层用连接绑定的 uid 取真实身份，不再信任报文里的 name 字段。
+    bool getNameById(long long uid, std::string &name);
     // 注销账号：校验密码后删除用户及其关联数据（历史/收藏/生词本）
     // outUserId 在删除前输出被注销用户的 ID，供协议层回给客户端清理本地数据
     const char* unregisterUser(const std::string &name, const std::string &password,

@@ -58,6 +58,7 @@ jobs:
           python3 test/test_vocabulary.py   # v1：生词本/注销
           python3 test/test_protocol_v2.py  # v2：往返/半包/粘包/非法帧
           python3 test/test_kick.py         # 死连接踢除
+          python3 test/test_auth.py         # 连接身份绑定：未登录拒绝 + 跨账号越权拦截
 
       - name: 停止服务实例
         if: always()
