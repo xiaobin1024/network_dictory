@@ -146,6 +146,7 @@ protected:
         //等待建立连接
         QTest::qWait(500);
 
+        return networkManager->isConnected();
     }
 
     NetworkManager* networkManager = nullptr;

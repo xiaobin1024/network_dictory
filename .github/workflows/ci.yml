@@ -147,4 +147,7 @@ jobs:
           # 纯单元测试正常运行。服务端可用性由本工作流的 server 作业验证。
           DICT_SERVER_IP: 127.0.0.1
           DICT_SERVER_PORT: 19999
+          # 无头 runner 无交互桌面：GUI 控件走离屏平台插件，避免创建原生窗口
+          # 在无会话环境下段错误；QTest 鼠标/键盘事件与布局计算在离屏下同样生效。
+          QT_QPA_PLATFORM: offscreen
         run: ctest --output-on-failure -C Debug --timeout 180
