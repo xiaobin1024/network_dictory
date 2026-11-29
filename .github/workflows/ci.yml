@@ -92,7 +92,9 @@ jobs:
           # 6.6.3 Windows 仓库仅提供 msvc2019_64 / msvc2019_arm64 / mingw，
           # 没有 msvc2022_64；填不存在的架构会导致包清单为空、qt_base 找不到。
           arch: win64_msvc2019_64
-          modules: 'qtnetwork qttest qttexttospeech qtprintsupport'
+          # Network/Test/PrintSupport 属 qtbase 内置，随基础包安装；
+          # 语音是附加模块，仓库包名为 qtspeech（不是 qttexttospeech）。
+          modules: 'qtspeech'
           setup-python: false
           # 缓存已安装的 Qt：首次下载解压后纳入 Actions 缓存，后续命中即跳过重复下载
           cache: true
