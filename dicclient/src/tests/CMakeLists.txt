@@ -49,7 +49,13 @@ find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Core Test Widgets Network
 # ---------- 定位 gtest ----------
 set(GTEST_INSTALLED_DIR "${VCPKG_ROOT}/installed/x64-windows")
 set(GTEST_INCLUDE_DIR "${GTEST_INSTALLED_DIR}/include")
-set(GTEST_LIB_DIR "${GTEST_INSTALLED_DIR}/lib")
+# Debug/Release 分别取 vcpkg 的 debug/lib 与 lib：若 Debug 程序链上 Release 导入库，
+# 运行时会加载 Release gtest DLL，跨 CRT 堆分配/释放导致段错误。
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(GTEST_LIB_DIR "${GTEST_INSTALLED_DIR}/debug/lib")
+else()
+    set(GTEST_LIB_DIR "${GTEST_INSTALLED_DIR}/lib")
+endif()
 set(GTEST_MAIN_LIB_DIR "${GTEST_LIB_DIR}/manual-link")
 set(GTEST_LIBRARY "${GTEST_LIB_DIR}/gtest.lib")
 set(GTEST_MAIN_LIBRARY "${GTEST_MAIN_LIB_DIR}/gtest_main.lib")
@@ -76,11 +82,14 @@ endif()
 #   - CI 上同样成立，无需额外配置 PATH
 # ============================================================================
 
-# 候选 DLL 来源目录：项目自带 vcpkg、外部 vcpkg、Qt 安装目录
+# 候选 DLL 来源目录：项目自带 vcpkg、外部 vcpkg、Qt 安装目录。
+# debug/bin 排在 bin 之后，同名 DLL 以 Debug 版本覆盖，匹配 Debug 构建。
 set(TEST_DLL_SOURCE_DIRS "")
 foreach(candidate
     "${CMAKE_SOURCE_DIR}/src/vcpkg/installed/x64-windows/bin"
-    "${VCPKG_ROOT}/installed/x64-windows/bin")
+    "${VCPKG_ROOT}/installed/x64-windows/bin"
+    "${CMAKE_SOURCE_DIR}/src/vcpkg/installed/x64-windows/debug/bin"
+    "${VCPKG_ROOT}/installed/x64-windows/debug/bin")
     if(EXISTS "${candidate}")
         list(APPEND TEST_DLL_SOURCE_DIRS "${candidate}")
     endif()
