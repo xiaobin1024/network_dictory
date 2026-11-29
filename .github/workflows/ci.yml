@@ -103,6 +103,11 @@ jobs:
       - name: 安装 Ninja
         run: choco install ninja -y --no-progress
 
+      # 加载 MSVC(cl) 开发环境：Qt(msvc2019_64) 与 vcpkg x64-windows 都是 MSVC ABI；
+      # 不加载 VS 环境时 Ninja 会按 PATH 落到自带 MinGW g++，链接期符号全部对不上。
+      - name: 加载 MSVC 开发环境（x64）
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: 缓存 vcpkg 已安装依赖
         uses: actions/cache@v4
         with:
@@ -125,6 +130,8 @@ jobs:
           cmake -S dicclient -B dicclient/build -G Ninja `
             -DCMAKE_BUILD_TYPE=Debug `
             -DBUILD_TESTING=ON `
+            -DCMAKE_C_COMPILER=cl `
+            -DCMAKE_CXX_COMPILER=cl `
             -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR" `
             -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_ROOT\scripts\buildsystems\vcpkg.cmake"
 
