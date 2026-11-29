@@ -111,18 +111,39 @@ jobs:
       - name: 缓存 vcpkg 已安装依赖
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/vcpkg/installed
-          key: vcpkg-x64-windows-gtest-xlnt-v1
+          # 缓存目录必须与 vcpkg 克隆根分开：restore 若解压进 vcpkg/ 下，
+          # 克隆根会变成非空目录，后续 git clone 报
+          # "already exists and is not an empty directory"，仓库源码拷不进来。
+          path: ${{ runner.temp }}/vcpkg-installed
+          key: vcpkg-x64-windows-gtest-xlnt-v2
           restore-keys: |
             vcpkg-x64-windows-gtest-xlnt-
 
       - name: 安装 vcpkg 依赖（gtest 端口同时提供 gmock）
         shell: pwsh
         run: |
-          git clone --depth 1 https://github.com/microsoft/vcpkg.git "$env:RUNNER_TEMP\vcpkg"
-          & "$env:RUNNER_TEMP\vcpkg\bootstrap-vcpkg.bat" -disableMetrics
-          & "$env:RUNNER_TEMP\vcpkg\vcpkg.exe" install gtest xlnt --triplet x64-windows
-          echo "VCPKG_ROOT=$env:RUNNER_TEMP\vcpkg" >> $env:GITHUB_ENV
+          $vcpkgRoot = "$env:RUNNER_TEMP\vcpkg"
+          $installedCache = "$env:RUNNER_TEMP\vcpkg-installed"
+
+          # 克隆根每次重建、不纳入缓存；先清掉残留，保证 git clone 目标是空目录。
+          if (Test-Path $vcpkgRoot) { Remove-Item -Recurse -Force $vcpkgRoot }
+          git clone --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgRoot
+          & "$vcpkgRoot\bootstrap-vcpkg.bat" -disableMetrics
+
+          # 缓存命中：把已编译好的 installed 产物放回克隆根，
+          # vcpkg install 检测到端口已满足即跳过下载与编译。
+          if (Test-Path $installedCache) {
+              New-Item -ItemType Directory -Force "$vcpkgRoot\installed" | Out-Null
+              Copy-Item -Recurse -Force "$installedCache\*" "$vcpkgRoot\installed\"
+          }
+          & "$vcpkgRoot\vcpkg.exe" install gtest xlnt --triplet x64-windows
+
+          # 回写缓存目录，供 Post 缓存步骤保存。
+          if (Test-Path "$vcpkgRoot\installed") {
+              if (Test-Path $installedCache) { Remove-Item -Recurse -Force $installedCache }
+              Copy-Item -Recurse "$vcpkgRoot\installed" $installedCache
+          }
+          echo "VCPKG_ROOT=$vcpkgRoot" >> $env:GITHUB_ENV
 
       - name: 配置（Ninja + BUILD_TESTING=ON）
         shell: pwsh
