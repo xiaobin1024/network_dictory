@@ -75,14 +75,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # 固定 Python 3.12：install-qt-action 内置 setup-python 约束 >=3.14，
+      # 会分到尚未进入 aqtinstall 测试矩阵的 3.15；这里先装好 3.12，
+      # 再关闭 action 内置 setup-python，复用该解释器跑 aqtinstall。
+      - name: 安装 Python 3.12（供 aqtinstall 使用）
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: 安装 Qt 6.6.3
         uses: jurplel/install-qt-action@v4
         with:
           version: 6.6.3
           host: windows
           target: desktop
-          arch: win64_msvc2022_64
+          # 6.6.3 Windows 仓库仅提供 msvc2019_64 / msvc2019_arm64 / mingw，
+          # 没有 msvc2022_64；填不存在的架构会导致包清单为空、qt_base 找不到。
+          arch: win64_msvc2019_64
           modules: 'qtnetwork qttest qttexttospeech qtprintsupport'
+          setup-python: false
+          # 缓存已安装的 Qt：首次下载解压后纳入 Actions 缓存，后续命中即跳过重复下载
+          cache: true
 
       - name: 安装 Ninja
         run: choco install ninja -y --no-progress
